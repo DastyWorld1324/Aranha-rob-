@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Patas em 3D</title>
+
+  <!-- ============================================================
+       PARTE 1 DE 3: APARÊNCIA (CSS)
+       Cores, tamanhos e espaçamentos.
+       ============================================================ -->
+  <style>
+/* ================================================================
+   APARÊNCIA DA PÁGINA
+   Aqui ficam só cores, tamanhos e espaçamentos.
+   ================================================================ */
+
+body {
+  font-family: sans-serif;
+  background: #ffffff;
+  color: #222222;
+  margin: 0;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 22px;
+  margin: 0 0 4px 0;
+}
+
+.explicacao {
+  color: #666666;
+  font-size: 14px;
+  margin: 0 0 12px 0;
+}
+
+/* Linha de botões em cima do desenho */
+.botoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+
+button {
+  padding: 6px 12px;
+  border: 1px solid #cccccc;
+  border-radius: 8px;
+  background: #f4f4f4;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+/* O desenho 3D */
+canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: #f6f5f1;
+  border: 1px solid #dddddd;
+  border-radius: 10px;
+  cursor: grab;
+  touch-action: none;       /* deixa arrastar com o dedo sem rolar a página */
+}
+
+/* Os painéis das patas, um do lado do outro quando couber */
+.patas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pata {
+  background: #f6f5f1;
+  border: 1px solid #dddddd;
+  border-top: 4px solid #cccccc;       /* a cor dessa borda muda para cada pata */
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.pata h2 {
+  font-size: 16px;
+  margin: 0 0 8px 0;
+}
+
+.pata small {
+  color: #777777;
+  font-weight: normal;
+  font-size: 12px;
+}
+
+/* Uma linha de controle: letra, barra deslizante e valor */
+.linha {
+  display: grid;
+  grid-template-columns: 16px 1fr 44px;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  margin: 2px 0;
+}
+
+.linha output {
+  text-align: right;
+}
+
+/* Os três ângulos dos motores, cada um com uma barra de 0° a 180° */
+.angulos {
+  margin-top: 10px;
+}
+
+.angulo {
+  display: grid;
+  grid-template-columns: 60px 1fr;
+  gap: 2px 8px;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.angulo b {
+  text-align: right;
+}
+
+.trilho {
+  grid-column: 1 / 3;
+  height: 6px;
+  background: #dddddd;
+  border-radius: 3px;
+}
+
+.trilho div {
+  height: 6px;
+  border-radius: 3px;
+}
+
+/* Mensagem embaixo de cada pata */
+.mensagem {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #666666;
+}
+
+.mensagem.erro {
+  color: #c0392b;
+}
+
+/* A caixa de controle da aranha de verdade */
+.aranha {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  background: #fff6e5;
+  border: 1px solid #f0d9a8;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+
+.aranha .status {
+  color: #666666;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+  </style>
+</head>
+<body>
+
+  <!-- ============================================================
+       PARTE 2 DE 3: ESTRUTURA DA PÁGINA (HTML)
+       O que aparece na tela: título, botões, desenho e painéis.
+       ============================================================ -->
+
+  <h1>Patas em 3D</h1>
+  <p class="explicacao">
+    Arraste o desenho para girar. Cada pata tem o seu próprio X, Y e Z, medidos a partir do eixo da própria coxa.
+    O círculo vazio é o alvo, e o ponto cheio é onde os ângulos calculados levam o pé.
+  </p>
+
+  <div class="botoes">
+    <button id="botaoVista3d">Vista 3D</button>
+    <button id="botaoVistaCima">De cima</button>
+    <button id="botaoVistaFrente">De frente</button>
+    <button id="botaoVistaLado">De lado</button>
+    <label><input type="checkbox" id="caixaAngulos" checked> mostrar ângulos no desenho</label>
+  </div>
+
+  <!-- Controle da aranha de verdade (precisa do Arduino ligado e do PORTA_SERIAL configurado) -->
+  <div class="aranha">
+    <b>Aranha:</b>
+    <span id="statusAranha" class="status">verificando...</span>
+    <label><input type="checkbox" id="caixaEnviar" disabled> enviar para a aranha</label>
+    <button id="botaoCentralizar" disabled>Centralizar servos (90°)</button>
+  </div>
+
+  <!-- O desenho 3D. Se mudar o tamanho aqui, mude LARGURA e ALTURA no JavaScript lá embaixo -->
+  <canvas id="cena" width="900" height="520"></canvas>
+
+  <!-- Os painéis das patas são criados pelo JavaScript -->
+  <div id="areaDasPatas" class="patas"></div>
+
+  <!-- ============================================================
+       PARTE 3 DE 3: LÓGICA DA PÁGINA (JavaScript)
+       Cálculo das posições, desenho 3D, painéis e conversa com o servidor.
+       ============================================================ -->
+  <script>
+// ================================================================
+// PÁGINA DAS PATAS EM 3D (a parte de JavaScript)
+//
+// Como esta parte está organizada:
+//   1. Configurações do desenho
+//   2. Variáveis que guardam o estado
+//   3. Cálculo das posições (ângulos -> pontos no espaço)
+//   4. Desenho em 3D
+//   5. Painéis de cada pata (controles e ângulos)
+//   6. Conversa com o servidor (e com a aranha)
+//   7. Câmera e botões
+//   8. Início
+// ================================================================
+
+
+// ---------------------------------------------------------------
+// 1. CONFIGURAÇÕES DO DESENHO
+// ---------------------------------------------------------------
+const COR_DAS_PATAS = ['#D85A30', '#378ADD', '#1D9E75', '#7F77DD'];
+const COR_DO_ERRO = '#c0392b';
+const COR_DO_TEXTO = '#222222';
+
+const LARGURA = 900;      // precisa ser igual ao width do <canvas> lá em cima, no HTML
+const ALTURA = 520;       // precisa ser igual ao height do <canvas> lá em cima, no HTML
+const ESCALA = 17;        // quantos pixels vale 1 cm no desenho
+
+
+// ---------------------------------------------------------------
+// 2. VARIÁVEIS QUE GUARDAM O ESTADO
+// ---------------------------------------------------------------
+const canvas = document.getElementById('cena');
+const contexto = canvas.getContext('2d');
+
+let medidas = null;       // medidas do robô, vindas do servidor (rota /config)
+let patas = [];           // uma entrada para cada pata
+
+const camera = { giro: 0.6, inclinacao: 0.55, zoom: 1 };
+
+
+// ---------------------------------------------------------------
+// 3. CÁLCULO DAS POSIÇÕES
+// Pega os ÂNGULOS DOS SERVOS e descobre onde ficam o ombro, o
+// cotovelo e o pé. É o caminho inverso do que o servidor faz.
+// ---------------------------------------------------------------
+function calcularPontos(pata, ang) {
+  const grau = Math.PI / 180;
+  const lado = ang.lado;          // +1 = pata da direita, -1 = pata espelhada
+
+  // Desfaz as contas que o servidor fez para chegar nos ângulos dos servos
+  const giroDaBase = (ang.coxa - 90) * lado * grau;
+  const inclinacaoBraco1 = (ang.perna - 90) * lado * grau;
+
+  // O ANGULO B: Ajuste específico para a pata da direita (+1), que estava desencontrando
+  let anguloB = ang.joelho;
+  if (lado === 1) {
+    anguloB = 180 - ang.joelho;  
+  }
+  
+  anguloB = anguloB * grau;
+  const inclinacaoBraco2 = inclinacaoBraco1 - (Math.PI - anguloB);
+
+  // Cotovelo e pé vistos de lado: distância na horizontal e altura
+  const cotoveloDistancia = medidas.braco1 * Math.cos(inclinacaoBraco1);
+  const cotoveloAltura = medidas.baseAltura + medidas.braco1 * Math.sin(inclinacaoBraco1);
+  const peDistancia = cotoveloDistancia + medidas.braco2 * Math.cos(inclinacaoBraco2);
+  const peAltura = cotoveloAltura + medidas.braco2 * Math.sin(inclinacaoBraco2);
+
+  // Converte (distância, altura) para um ponto [x, y, z] no corpo do robô
+  function paraOCorpo(distancia, altura) {
+    const x = pata.coxaX + lado * distancia * Math.cos(giroDaBase);
+    const y = pata.coxaY + distancia * Math.sin(giroDaBase);
+    return [x, y, altura];
+  }
+
+  return {
+    chao: [pata.coxaX, pata.coxaY, 0],
+    ombro: paraOCorpo(0, medidas.baseAltura),
+    cotovelo: paraOCorpo(cotoveloDistancia, cotoveloAltura),
+    pe: paraOCorpo(peDistancia, peAltura)
+  };
+}
+
+
+// ---------------------------------------------------------------
+// 4. DESENHO EM 3D
+// ---------------------------------------------------------------
+
+// Transforma um ponto 3D [x, y, z] em um ponto da tela [x, y]
+function projetar(ponto) {
+  // 1) centraliza a cena
+  const x = ponto[0];
+  const y = ponto[1];
+  const z = ponto[2] - 3;
+
+  // 2) gira a cena em volta do eixo vertical
+  const x1 = x * Math.cos(camera.giro) - y * Math.sin(camera.giro);
+  const y1 = x * Math.sin(camera.giro) + y * Math.cos(camera.giro);
+
+  // 3) inclina a câmera (olhar de cima ou de lado)
+  const altura = y1 * Math.sin(camera.inclinacao) + z * Math.cos(camera.inclinacao);
+
+  // 4) transforma em pixels
+  const telaX = LARGURA / 2 + ESCALA * camera.zoom * x1;
+  const telaY = ALTURA * 0.55 - ESCALA * camera.zoom * altura;
+  return [telaX, telaY];
+}
+
+function desenharLinha(pontoA, pontoB, cor, espessura) {
+  const a = projetar(pontoA);
+  const b = projetar(pontoB);
+  contexto.beginPath();
+  contexto.moveTo(a[0], a[1]);
+  contexto.lineTo(b[0], b[1]);
+  contexto.strokeStyle = cor;
+  contexto.lineWidth = espessura;
+  contexto.lineCap = 'round';
+  contexto.stroke();
+}
+
+function desenharCirculo(ponto, raio, cor, preenchido) {
+  const p = projetar(ponto);
+  contexto.beginPath();
+  contexto.arc(p[0], p[1], raio, 0, Math.PI * 2);
+  if (preenchido) {
+    contexto.fillStyle = cor;
+    contexto.fill();
+  } else {
+    contexto.strokeStyle = cor;
+    contexto.lineWidth = 2;
+    contexto.stroke();
+  }
+}
+
+// Escreve um texto numa posição da TELA (em pixels)
+function escreverTexto(texto, telaX, telaY, cor, negrito) {
+  contexto.font = (negrito ? 'bold ' : '') + '13px sans-serif';
+  contexto.fillStyle = cor;
+  contexto.textAlign = 'center';
+  contexto.fillText(texto, telaX, telaY);
+}
+
+function desenharChao() {
+  // Uma grade de 5 em 5 cm
+  for (let v = -20; v <= 20; v += 5) {
+    desenharLinha([v, -20, 0], [v, 20, 0], '#e3e1da', 1);
+    desenharLinha([-20, v, 0], [20, v, 0], '#e3e1da', 1);
+  }
+}
+
+function desenharEixos() {
+  desenharLinha([0, 0, 0], [14, 0, 0], '#888888', 1.5);
+  desenharLinha([0, 0, 0], [0, 14, 0], '#888888', 1.5);
+
+  const pontaDoX = projetar([15.5, 0, 0]);
+  const pontaDoY = projetar([0, 15.5, 0]);
+  escreverTexto('X', pontaDoX[0], pontaDoX[1] + 4, '#888888', false);
+  escreverTexto('Y (frente)', pontaDoY[0], pontaDoY[1] + 4, '#888888', false);
+}
+
+function desenharCorpo() {
+  const metadeLargura = medidas.corpoLargura / 2;
+  const metadeComprimento = medidas.corpoComprimento / 2;
+  const altura = medidas.baseAltura - 0.6;
+
+  const cantos = [
+    projetar([-metadeLargura, -metadeComprimento, altura]),
+    projetar([metadeLargura, -metadeComprimento, altura]),
+    projetar([metadeLargura, metadeComprimento, altura]),
+    projetar([-metadeLargura, metadeComprimento, altura])
+  ];
+
+  contexto.beginPath();
+  contexto.moveTo(cantos[0][0], cantos[0][1]);
+  for (let i = 1; i < cantos.length; i++) {
+    contexto.lineTo(cantos[i][0], cantos[i][1]);
+  }
+  contexto.closePath();
+  contexto.fillStyle = 'rgba(120, 120, 110, 0.18)';
+  contexto.fill();
+  contexto.strokeStyle = '#888888';
+  contexto.lineWidth = 1;
+  contexto.stroke();
+}
+
+function desenharPata(pata) {
+  // O alvo (círculo vazio), na posição pedida
+  const alvo = [pata.coxaX + pata.x, pata.coxaY + pata.y, pata.z];
+  let corDoAlvo = pata.cor;
+  if (!pata.ok) {
+    corDoAlvo = COR_DO_ERRO;
+  }
+  desenharCirculo(alvo, 9, corDoAlvo, false);
+
+  // Se ainda não chegou nenhuma resposta do servidor, não tem pata para desenhar
+  if (pata.pontos === null) {
+    return;
+  }
+  const p = pata.pontos;
+
+  // A pata: poste, braço 1 e braço 2
+  desenharLinha(p.chao, p.ombro, '#777777', 3);
+  desenharLinha(p.ombro, p.cotovelo, pata.cor, 7);
+  desenharLinha(p.cotovelo, p.pe, pata.cor, 7);
+
+  // As juntas: ombro, cotovelo e pé
+  desenharCirculo(p.ombro, 4, COR_DO_TEXTO, true);
+  desenharCirculo(p.cotovelo, 4, COR_DO_TEXTO, true);
+  desenharCirculo(p.pe, 5, pata.cor, true);
+
+  // Os textos, embaixo do pé
+  const linhasDeTexto = ['Pata ' + pata.numero];
+  if (!pata.ok) {
+    linhasDeTexto.push('fora de alcance');
+  } else if (document.getElementById('caixaAngulos').checked) {
+    linhasDeTexto.push('coxa ' + pata.angulos.coxa.toFixed(0) + '°');
+    linhasDeTexto.push('perna ' + pata.angulos.perna.toFixed(0) + '°');
+    linhasDeTexto.push('joelho ' + pata.angulos.joelho.toFixed(0) + '°');
+  }
+
+  const pe = projetar(p.pe);
+  for (let k = 0; k < linhasDeTexto.length; k++) {
+    let corDoTexto = COR_DO_TEXTO;
+    if (k === 0) {
+      corDoTexto = pata.cor;
+    }
+    if (!pata.ok && k === 1) {
+      corDoTexto = COR_DO_ERRO;
+    }
+    escreverTexto(linhasDeTexto[k], pe[0], pe[1] + 26 + 14 * k, corDoTexto, k === 0);
+  }
+}
+
+// Desenha a cena inteira. Chame essa função sempre que algo mudar.
+function desenharCena() {
+  contexto.clearRect(0, 0, LARGURA, ALTURA);
+
+  if (medidas === null) {
+    return;       // ainda não chegaram as medidas do servidor
+  }
+
+  desenharChao();
+  desenharEixos();
+  desenharCorpo();
+
+  for (let i = 0; i < patas.length; i++) {
+    desenharPata(patas[i]);
+  }
+}
+
+
+// ---------------------------------------------------------------
+// 5. PAINÉIS DE CADA PATA
+// ---------------------------------------------------------------
+
+// Uma linha com letra, barra deslizante e valor (para X, Y ou Z)
+function criarControle(indice, eixo, minimo, valorInicial) {
+  return '<label class="linha">' +
+    '<span>' + eixo.toUpperCase() + '</span>' +
+    '<input type="range" id="controle_' + indice + '_' + eixo + '"' +
+    ' min="' + minimo + '" max="14" step="0.5" value="' + valorInicial + '">' +
+    '<output id="valor_' + indice + '_' + eixo + '">' + valorInicial + '</output>' +
+    '</label>';
+}
+
+function criarPaineis() {
+  const area = document.getElementById('areaDasPatas');
+
+  for (let i = 0; i < patas.length; i++) {
+    const pata = patas[i];
+
+    let nomeDoLado = 'direita (+1)';
+    if (pata.lado === -1) {
+      nomeDoLado = 'esquerda (-1)';
+    }
+
+    const painel = document.createElement('div');
+    painel.className = 'pata';
+    painel.style.borderTopColor = pata.cor;
+    painel.innerHTML =
+      '<h2>Pata ' + pata.numero + ' <small>' + nomeDoLado + '</small></h2>' +
+      criarControle(i, 'x', -14, pata.x) +
+      criarControle(i, 'y', -14, pata.y) +
+      criarControle(i, 'z', 0, pata.z) +
+      '<div class="angulos" id="angulos_' + i + '"></div>' +
+      '<div class="mensagem" id="mensagem_' + i + '"></div>';
+    area.appendChild(painel);
+
+    ligarControle(i, 'x');
+    ligarControle(i, 'y');
+    ligarControle(i, 'z');
+  }
+}
+
+// Quando você mexe na barra: guarda o valor, pede os ângulos novos e redesenha
+function ligarControle(indice, eixo) {
+  const barra = document.getElementById('controle_' + indice + '_' + eixo);
+  barra.addEventListener('input', function () {
+    const valor = parseFloat(barra.value);
+    patas[indice][eixo] = valor;
+    document.getElementById('valor_' + indice + '_' + eixo).textContent = valor;
+    pedirAngulos(patas[indice]);
+  });
+}
+
+// Uma linha do painel: nome do motor, o ângulo e a barra de 0° a 180°
+function linhaDeAngulo(nome, valor, cor) {
+  let texto = '-';
+  let largura = 0;
+  if (valor !== null) {
+    texto = valor.toFixed(2).replace('.', ',') + '°';
+    largura = valor / 180 * 100;
+  }
+  return '<div class="angulo"><span>' + nome + '</span><b>' + texto + '</b>' +
+    '<div class="trilho"><div style="width:' + largura + '%; background:' + cor + '"></div></div></div>';
+}
+
+// Atualiza os números e a mensagem do painel de uma pata
+function atualizarPainel(pata) {
+  const indice = patas.indexOf(pata);
+  let coxa = null;
+  let perna = null;
+  let joelho = null;
+  if (pata.angulos !== null) {
+    coxa = pata.angulos.coxa;
+    perna = pata.angulos.perna;
+    joelho = pata.angulos.joelho;
+  }
+
+  document.getElementById('angulos_' + indice).innerHTML =
+    linhaDeAngulo('Coxa', coxa, pata.cor) +
+    linhaDeAngulo('Perna', perna, pata.cor) +
+    linhaDeAngulo('Joelho', joelho, pata.cor);
+
+  const mensagem = document.getElementById('mensagem_' + indice);
+  if (pata.ok) {
+    mensagem.className = 'mensagem';
+    mensagem.textContent = 'Dentro do alcance';
+    if (pata.enviado) {
+      mensagem.textContent = 'Dentro do alcance - enviado para a aranha';
+    }
+  } else {
+    mensagem.className = 'mensagem erro';
+    mensagem.textContent = pata.erro;
+    if (pata.pontos !== null) {
+      mensagem.textContent = pata.erro + ' (mostrando a última posição válida)';
+    }
+  }
+}
+
+
+// ---------------------------------------------------------------
+// 6. CONVERSA COM O SERVIDOR (E COM A ARANHA)
+// ---------------------------------------------------------------
+
+// Pede ao servidor os ângulos de uma pata, guarda a resposta e redesenha.
+// Se a caixa "enviar para a aranha" estiver marcada, o servidor também
+// manda os ângulos para o Arduino (a aranha de verdade se mexe).
+async function pedirAngulos(pata) {
+  const enviar = document.getElementById('caixaEnviar').checked;
+
+  try {
+    let resposta;
+    if (enviar) {
+      const pedido = { pata: pata.numero, x: pata.x, y: pata.y, z: pata.z };
+      resposta = await fetch('/mover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pedido)
+      });
+    } else {
+      resposta = await fetch('/api?pata=' + pata.numero + '&x=' + pata.x + '&y=' + pata.y + '&z=' + pata.z);
+    }
+    const dados = await resposta.json();
+
+    if (dados.ok) {
+      pata.ok = true;
+      pata.erro = '';
+      pata.angulos = dados;
+      pata.pontos = calcularPontos(pata, dados);
+      pata.enviado = (dados.enviado === true);
+
+      // Pediu para enviar, mas não chegou na aranha: a conexão deve ter caído
+      if (enviar && !pata.enviado) {
+        atualizarStatusDaAranha();
+      }
+    } else {
+      pata.ok = false;
+      pata.erro = dados.erro;
+      pata.enviado = false;
+    }
+  } catch (erro) {
+    pata.ok = false;
+    pata.erro = 'Sem resposta do servidor';
+    pata.enviado = false;
+  }
+
+  atualizarPainel(pata);
+  desenharCena();
+}
+
+// Pergunta ao servidor se a aranha está conectada e liga ou desliga os controles dela
+async function atualizarStatusDaAranha() {
+  const texto = document.getElementById('statusAranha');
+  const caixa = document.getElementById('caixaEnviar');
+  const botao = document.getElementById('botaoCentralizar');
+  let conectada = false;
+
+  try {
+    const resposta = await fetch('/aranha');
+    const dados = await resposta.json();
+    conectada = dados.conectada;
+    if (conectada) {
+      texto.textContent = 'conectada em ' + dados.porta;
+    } else {
+      texto.textContent = 'não conectada (modo simulação)';
+    }
+  } catch (erro) {
+    texto.textContent = 'sem resposta do servidor';
+  }
+
+  caixa.disabled = !conectada;
+  botao.disabled = !conectada;
+  if (!conectada) {
+    caixa.checked = false;
+  }
+}
+
+
+// ---------------------------------------------------------------
+// 7. CÂMERA E BOTÕES
+// ---------------------------------------------------------------
+let arrastando = false;
+let ultimoX = 0;
+let ultimoY = 0;
+
+canvas.addEventListener('pointerdown', function (evento) {
+  arrastando = true;
+  ultimoX = evento.clientX;
+  ultimoY = evento.clientY;
+});
+
+canvas.addEventListener('pointermove', function (evento) {
+  if (!arrastando) {
+    return;
+  }
+  camera.giro = camera.giro + (evento.clientX - ultimoX) * 0.01;
+  camera.inclinacao = camera.inclinacao + (evento.clientY - ultimoY) * 0.01;
+
+  // Não deixa a câmera passar do máximo (de cima) nem do mínimo (de lado)
+  if (camera.inclinacao > 1.5) {
+    camera.inclinacao = 1.5;
+  }
+  if (camera.inclinacao < 0) {
+    camera.inclinacao = 0;
+  }
+
+  ultimoX = evento.clientX;
+  ultimoY = evento.clientY;
+  desenharCena();
+});
+
+canvas.addEventListener('pointerup', function () {
+  arrastando = false;
+});
+
+canvas.addEventListener('pointerleave', function () {
+  arrastando = false;
+});
+
+// Roda do mouse: zoom
+canvas.addEventListener('wheel', function (evento) {
+  evento.preventDefault();
+  if (evento.deltaY < 0) {
+    camera.zoom = camera.zoom * 1.1;
+  } else {
+    camera.zoom = camera.zoom * 0.9;
+  }
+  desenharCena();
+}, { passive: false });
+
+function mudarVista(giro, inclinacao) {
+  camera.giro = giro;
+  camera.inclinacao = inclinacao;
+  camera.zoom = 1;
+  desenharCena();
+}
+
+document.getElementById('botaoVista3d').onclick = function () { mudarVista(0.6, 0.55); };
+document.getElementById('botaoVistaCima').onclick = function () { mudarVista(0, 1.5); };
+document.getElementById('botaoVistaFrente').onclick = function () { mudarVista(0, 0); };
+document.getElementById('botaoVistaLado').onclick = function () { mudarVista(Math.PI / 2, 0); };
+document.getElementById('caixaAngulos').onchange = desenharCena;
+
+// Marcar "enviar para a aranha": pede confirmação e manda a pose atual das 4 patas
+const caixaEnviar = document.getElementById('caixaEnviar');
+caixaEnviar.onchange = function () {
+  if (!caixaEnviar.checked) {
+    return;                       // desmarcou: a aranha só fica parada onde está
+  }
+
+  const confirmou = confirm('Os servos vão se mexer para a posição mostrada na tela.\n' +
+    'A aranha está ligada na fonte, e as patas estão livres para se mover?');
+  if (!confirmou) {
+    caixaEnviar.checked = false;
+    return;
+  }
+
+  for (let i = 0; i < patas.length; i++) {
+    pedirAngulos(patas[i]);
+  }
+};
+
+// Botão "Centralizar": leva todos os servos para 90° (útil para montar e calibrar)
+document.getElementById('botaoCentralizar').onclick = async function () {
+  await fetch('/centralizar', { method: 'POST' });
+  document.getElementById('statusAranha').textContent =
+    'servos centralizados em 90° (mexa em um controle para voltar à pose da tela)';
+};
+
+
+// ---------------------------------------------------------------
+// 8. INÍCIO
+// Pergunta as medidas ao servidor, cria as patas e pede os primeiros ângulos
+// ---------------------------------------------------------------
+async function iniciar() {
+  const resposta = await fetch('/config');
+  medidas = await resposta.json();
+
+  for (let i = 0; i < medidas.patas.length; i++) {
+    const dados = medidas.patas[i];
+
+    patas.push({
+      numero: dados.numero,
+      lado: dados.lado,
+      coxaX: dados.coxaX,          // onde a coxa fica no corpo
+      coxaY: dados.coxaY,
+      cor: COR_DAS_PATAS[i % COR_DAS_PATAS.length],
+
+      x: dados.lado * 6,           // alvo inicial: pé no chão, 6 cm para o lado
+      y: 0,
+      z: 0,
+
+      ok: false,                   // o servidor aceitou o alvo?
+      enviado: false,              // os ângulos foram mandados para a aranha?
+      erro: '',
+      angulos: null,               // ângulos que o servidor devolveu
+      pontos: null                 // posições calculadas a partir dos ângulos
+    });
+  }
+
+  criarPaineis();
+  for (let i = 0; i < patas.length; i++) {
+    atualizarPainel(patas[i]);
+    pedirAngulos(patas[i]);
+  }
+  desenharCena();
+  atualizarStatusDaAranha();
+}
+
+iniciar();
+  </script>
+</body>
+</html>
