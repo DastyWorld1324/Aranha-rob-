@@ -51,18 +51,18 @@ def lado_da_pata(Pata):
 def calcular_pata(x, y, z, Pata):
     ValorAjuste = lado_da_pata(Pata)
 
+    if ValorAjuste == 0:
+        return {'ok': False, 'erro': 'O valor não corresponde a nenhuma pata'}
+
+    if z < 0:
+        return {'ok': False, 'erro': 'Z não pode ser negativo'}
+
     # Distância no chão (vista de cima) e altura em relação ao eixo do ombro
     R = math.sqrt(x * x + y * y)
     altura = z - BaseAltura
 
     # Distância em linha reta do eixo do ombro até o alvo
     hipotenusa = math.sqrt(R * R + altura * altura)
-
-    if ValorAjuste == 0:
-        return {'ok': False, 'erro': 'O valor não corresponde a nenhuma pata'}
-
-    if z < 0:
-        return {'ok': False, 'erro': 'Z não pode ser negativo'}
 
     if hipotenusa > braco1 + braco2 or hipotenusa < braco2 - braco1:
         return {'ok': False, 'erro': 'O alvo está fora do alcance do braço'}
@@ -73,10 +73,15 @@ def calcular_pata(x, y, z, Pata):
     # Giro da base, visto de cima
     angMotorCoxa = 90 + ValorAjuste * math.degrees(math.atan2(y, xLocal))
 
-    # Lei dos cossenos: os 3 lados do triângulo são braco1, braco2 e hipotenusa
-    cosA = (braco1 * braco1 + hipotenusa * hipotenusa - braco2 * braco2) / (2 * braco1 * hipotenusa)
-    cosB = (braco1 * braco1 + braco2 * braco2 - hipotenusa * hipotenusa) / (2 * braco1 * braco2)
-    cosC = (braco2 * braco2 + hipotenusa * hipotenusa - braco1 * braco1) / (2 * braco2 * hipotenusa)
+    # Lei dos cossenos: os 3 lados do triângulo são braco1, braco2 e hipotenusa.
+    # Os cossenos são limitados a [-1, 1] para evitar erro de ponto flutuante
+    # no limite exato do alcance (evita ValueError no acos).
+    def limitar(c):
+        return max(-1.0, min(1.0, c))
+
+    cosA = limitar((braco1 * braco1 + hipotenusa * hipotenusa - braco2 * braco2) / (2 * braco1 * hipotenusa))
+    cosB = limitar((braco1 * braco1 + braco2 * braco2 - hipotenusa * hipotenusa) / (2 * braco1 * braco2))
+    cosC = limitar((braco2 * braco2 + hipotenusa * hipotenusa - braco1 * braco1) / (2 * braco2 * hipotenusa))
 
     # acos devolve radianos, degrees converte para graus
     angA = math.degrees(math.acos(cosA))

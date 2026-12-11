@@ -135,8 +135,8 @@ void processarLinha(String linha) {
 
   if (linha[0] == 'P') {
     // Remove o 'P' do início da string
-    linha.remove(0, 1); 
-    
+    linha.remove(0, 1);
+
     // Encontra as posições das vírgulas
     int v1 = linha.indexOf(',');
     int v2 = linha.indexOf(',', v1 + 1);

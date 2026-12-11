@@ -27,6 +27,13 @@ PASTA = os.path.dirname(os.path.abspath(__file__))
 # A página inteira (visual, botões e lógica) está no arquivo index.html
 ARQUIVO_DA_PAGINA = 'index.html'
 
+# Limites de ângulo dos servos. O firmware já limita em 5–175, mas a página
+# precisa saber a faixa para desenhar os sliders do controle manual.
+# Se quiser permitir 0–180 na página (e deixar o firmware cortar em 5–175),
+# deixe 0 e 180. Se quiser que a página já mostre a faixa segura, use 5 e 175.
+ANGULO_MINIMO = 0
+ANGULO_MAXIMO = 180
+
 
 # ================================================================
 # As medidas do robô, que a página usa para desenhar (rota /config)
@@ -48,6 +55,8 @@ def montar_config():
         'baseAltura': calculo_patas.BaseAltura,
         'corpoLargura': calculo_patas.CorpoLargura,
         'corpoComprimento': calculo_patas.CorpoComprimento,
+        'anguloMinimo': ANGULO_MINIMO,
+        'anguloMaximo': ANGULO_MAXIMO,
         'patas': lista_de_patas,
     }
 
@@ -75,6 +84,25 @@ def validar_alvo(pata, x, y, z):
 
 
 # ================================================================
+# Converte pata e os três ângulos para números e recusa valores estranhos.
+# ================================================================
+def validar_angulos(pata, coxa, perna, joelho):
+    Pata = int(pata)
+
+    if Pata < 1 or Pata > 4:
+        raise ValueError('pata precisa ser 1, 2, 3 ou 4')
+
+    coxa = float(coxa)
+    perna = float(perna)
+    joelho = float(joelho)
+
+    if not (math.isfinite(coxa) and math.isfinite(perna) and math.isfinite(joelho)):
+        raise ValueError('ângulos precisam ser números válidos')
+
+    return Pata, coxa, perna, joelho
+
+
+# ================================================================
 # O servidor. Ele atende estes pedidos:
 #
 #   GET  /                         -> entrega a página (index.html)
@@ -83,6 +111,7 @@ def validar_alvo(pata, x, y, z):
 #   GET  /api?pata=1&x=6&y=6&z=6   -> só CALCULA os ângulos (não mexe na aranha)
 #
 #   POST /mover                    -> calcula os ângulos E manda para a aranha
+#   POST /angulo                   -> manda ângulos diretos (controle manual)
 #   POST /centralizar              -> leva todos os servos para 90°
 #
 # Os pedidos que mexem na aranha são POST de propósito: assim, nenhum
@@ -153,6 +182,9 @@ class Servidor(BaseHTTPRequestHandler):
         if rota == '/mover':
             self.calcular_e_mover()
 
+        elif rota == '/angulo':
+            self.mover_angulo_direto()
+
         elif rota == '/centralizar':
             enviado = comunicacao_arduino.centralizar()
             self.responder_json(200, {'enviado': enviado})
@@ -180,6 +212,38 @@ class Servidor(BaseHTTPRequestHandler):
                 Pata, resultado['coxa'], resultado['perna'], resultado['joelho'])
 
         self.responder_json(200, resultado)
+
+    # ------------------------------------------------------------
+    # Move uma pata direto para os ângulos dados, sem passar pela
+    # cinemática. Usado pelo controle manual de cada servo.
+    # ------------------------------------------------------------
+    def mover_angulo_direto(self):
+        try:
+            tamanho = int(self.headers.get('Content-Length', 0))
+            if tamanho > 1000:
+                raise ValueError('pedido grande demais')
+            dados = json.loads(self.rfile.read(tamanho))
+            Pata, coxa, perna, joelho = validar_angulos(
+                dados['pata'], dados['coxa'], dados['perna'], dados['joelho'])
+        except (KeyError, ValueError, TypeError):
+            self.responder_json(400, {'ok': False, 'erro': 'Envie pata, coxa, perna e joelho como números'})
+            return
+
+        # Limita à faixa segura antes de mandar (o firmware também limita em 5–175)
+        coxa = max(ANGULO_MINIMO, min(ANGULO_MAXIMO, coxa))
+        perna = max(ANGULO_MINIMO, min(ANGULO_MAXIMO, perna))
+        joelho = max(ANGULO_MINIMO, min(ANGULO_MAXIMO, joelho))
+
+        enviado = comunicacao_arduino.mover_pata(Pata, coxa, perna, joelho)
+
+        self.responder_json(200, {
+            'ok': True,
+            'lado': calculo_patas.lado_da_pata(Pata),
+            'coxa': coxa,
+            'perna': perna,
+            'joelho': joelho,
+            'enviado': enviado,
+        })
 
     # Confere se o pedido veio da nossa própria página e não de outro site
     def pedido_vem_da_nossa_pagina(self):

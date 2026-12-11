@@ -106,6 +106,39 @@ canvas {
   text-align: right;
 }
 
+/* Seletor de modo dentro do painel de cada pata */
+.modos {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.modos button {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.modos button.ativo {
+  background: #222222;
+  color: #ffffff;
+  border-color: #222222;
+}
+
+/* Bloco de controle manual dos ângulos (escondido até clicar em "Ângulo direto") */
+.manual {
+  display: none;
+}
+
+.manual.visivel {
+  display: block;
+}
+
+.manual .linha {
+  grid-template-columns: 60px 1fr 50px;
+}
+
 /* Os três ângulos dos motores, cada um com uma barra de 0° a 180° */
 .angulos {
   margin-top: 10px;
@@ -181,6 +214,7 @@ button:disabled {
   <p class="explicacao">
     Arraste o desenho para girar. Cada pata tem o seu próprio X, Y e Z, medidos a partir do eixo da própria coxa.
     O círculo vazio é o alvo, e o ponto cheio é onde os ângulos calculados levam o pé.
+    Use "Ângulo direto" em cada pata para controlar os servos manualmente, de 0° a 180°.
   </p>
 
   <div class="botoes">
@@ -262,12 +296,13 @@ function calcularPontos(pata, ang) {
   const giroDaBase = (ang.coxa - 90) * lado * grau;
   const inclinacaoBraco1 = (ang.perna - 90) * lado * grau;
 
-  // O ANGULO B: Ajuste específico para a pata da direita (+1), que estava desencontrando
+  // O servidor usa joelho = 180 - angB na pata da direita (+1) e
+  // joelho = angB na espelhada (-1). Aqui desfazemos para obter o angB.
   let anguloB = ang.joelho;
   if (lado === 1) {
-    anguloB = 180 - ang.joelho;  
+    anguloB = 180 - ang.joelho;
   }
-  
+
   anguloB = anguloB * grau;
   const inclinacaoBraco2 = inclinacaoBraco1 - (Math.PI - anguloB);
 
@@ -395,8 +430,15 @@ function desenharCorpo() {
 }
 
 function desenharPata(pata) {
-  // O alvo (círculo vazio), na posição pedida
-  const alvo = [pata.coxaX + pata.x, pata.coxaY + pata.y, pata.z];
+  // O alvo (círculo vazio), na posição pedida.
+  // No modo ângulo não existe um "alvo" no espaço: usamos o próprio pé.
+  let alvo;
+  if (pata.modo === 'angulo' && pata.pontos !== null) {
+    alvo = pata.pontos.pe;
+  } else {
+    alvo = [pata.coxaX + pata.x, pata.coxaY + pata.y, pata.z];
+  }
+
   let corDoAlvo = pata.cor;
   if (!pata.ok) {
     corDoAlvo = COR_DO_ERRO;
@@ -474,6 +516,19 @@ function criarControle(indice, eixo, minimo, valorInicial) {
     '</label>';
 }
 
+// Uma linha com nome do motor, barra deslizante de 0 a 180 e valor
+// (para o controle manual dos ângulos dos servos)
+function criarControleAngulo(indice, motor, valorInicial) {
+  const minimo = medidas.anguloMinimo;
+  const maximo = medidas.anguloMaximo;
+  return '<label class="linha">' +
+    '<span>' + motor + '</span>' +
+    '<input type="range" id="manual_' + indice + '_' + motor + '"' +
+    ' min="' + minimo + '" max="' + maximo + '" step="1" value="' + valorInicial + '">' +
+    '<output id="manual_valor_' + indice + '_' + motor + '">' + valorInicial + '°</output>' +
+    '</label>';
+}
+
 function criarPaineis() {
   const area = document.getElementById('areaDasPatas');
 
@@ -490,9 +545,20 @@ function criarPaineis() {
     painel.style.borderTopColor = pata.cor;
     painel.innerHTML =
       '<h2>Pata ' + pata.numero + ' <small>' + nomeDoLado + '</small></h2>' +
-      criarControle(i, 'x', -14, pata.x) +
-      criarControle(i, 'y', -14, pata.y) +
-      criarControle(i, 'z', 0, pata.z) +
+      '<div class="modos">' +
+        '<button id="modo_posicao_' + i + '" class="ativo">Posição (X/Y/Z)</button>' +
+        '<button id="modo_angulo_' + i + '">Ângulo direto</button>' +
+      '</div>' +
+      '<div id="bloco_posicao_' + i + '">' +
+        criarControle(i, 'x', -14, pata.x) +
+        criarControle(i, 'y', -14, pata.y) +
+        criarControle(i, 'z', 0, pata.z) +
+      '</div>' +
+      '<div class="manual" id="bloco_manual_' + i + '">' +
+        criarControleAngulo(i, 'coxa', 90) +
+        criarControleAngulo(i, 'perna', 90) +
+        criarControleAngulo(i, 'joelho', 90) +
+      '</div>' +
       '<div class="angulos" id="angulos_' + i + '"></div>' +
       '<div class="mensagem" id="mensagem_' + i + '"></div>';
     area.appendChild(painel);
@@ -500,18 +566,105 @@ function criarPaineis() {
     ligarControle(i, 'x');
     ligarControle(i, 'y');
     ligarControle(i, 'z');
+    ligarControleAngulo(i, 'coxa');
+    ligarControleAngulo(i, 'perna');
+    ligarControleAngulo(i, 'joelho');
+
+    document.getElementById('modo_posicao_' + i).onclick = function () {
+      trocarModo(pata, 'posicao');
+    };
+    document.getElementById('modo_angulo_' + i).onclick = function () {
+      trocarModo(pata, 'angulo');
+    };
   }
 }
 
-// Quando você mexe na barra: guarda o valor, pede os ângulos novos e redesenha
+// Quando você mexe na barra de X/Y/Z: guarda o valor, pede os ângulos novos
+// e redesenha. Se estava no modo ângulo, volta para o modo posição.
 function ligarControle(indice, eixo) {
   const barra = document.getElementById('controle_' + indice + '_' + eixo);
   barra.addEventListener('input', function () {
     const valor = parseFloat(barra.value);
-    patas[indice][eixo] = valor;
+    const pata = patas[indice];
+
+    if (pata.modo === 'angulo') {
+      trocarModo(pata, 'posicao');
+    }
+
+    pata[eixo] = valor;
     document.getElementById('valor_' + indice + '_' + eixo).textContent = valor;
-    pedirAngulos(patas[indice]);
+    pedirAngulos(pata);
   });
+}
+
+// Quando você mexe no slider manual: guarda o valor, manda para o servidor
+// e redesenha o boneco a partir dos próprios ângulos (sem cinemática inversa).
+function ligarControleAngulo(indice, motor) {
+  const barra = document.getElementById('manual_' + indice + '_' + motor);
+  barra.addEventListener('input', function () {
+    const valor = parseFloat(barra.value);
+    const pata = patas[indice];
+
+    if (pata.angulosManuais === null) {
+      pata.angulosManuais = {
+        coxa: parseFloat(document.getElementById('manual_' + indice + '_coxa').value),
+        perna: parseFloat(document.getElementById('manual_' + indice + '_perna').value),
+        joelho: parseFloat(document.getElementById('manual_' + indice + '_joelho').value),
+      };
+    }
+    pata.angulosManuais[motor] = valor;
+
+    document.getElementById('manual_valor_' + indice + '_' + motor).textContent =
+      valor + '°';
+
+    pedirAngulosManuais(pata);
+  });
+}
+
+// Alterna entre modo posição (X/Y/Z) e modo ângulo direto.
+// Ao entrar no modo ângulo, os sliders são sincronizados com a pose atual,
+// para o servo não dar um salto ao mexer no primeiro slider.
+function trocarModo(pata, novoModo) {
+  const indice = patas.indexOf(pata);
+  pata.modo = novoModo;
+
+  const botaoPosicao = document.getElementById('modo_posicao_' + indice);
+  const botaoAngulo = document.getElementById('modo_angulo_' + indice);
+  const blocoPosicao = document.getElementById('bloco_posicao_' + indice);
+  const blocoManual = document.getElementById('bloco_manual_' + indice);
+
+  if (novoModo === 'posicao') {
+    botaoPosicao.classList.add('ativo');
+    botaoAngulo.classList.remove('ativo');
+    blocoPosicao.style.display = '';
+    blocoManual.classList.remove('visivel');
+  } else {
+    botaoAngulo.classList.add('ativo');
+    botaoPosicao.classList.remove('ativo');
+    blocoPosicao.style.display = 'none';
+    blocoManual.classList.add('visivel');
+
+    // Se já temos ângulos calculados pela cinemática, usa eles como ponto de partida
+    if (pata.angulosManuais === null && pata.angulos !== null) {
+      pata.angulosManuais = {
+        coxa: pata.angulos.coxa,
+        perna: pata.angulos.perna,
+        joelho: pata.angulos.joelho,
+      };
+    }
+    if (pata.angulosManuais === null) {
+      pata.angulosManuais = { coxa: 90, perna: 90, joelho: 90 };
+    }
+
+    const nomes = ['coxa', 'perna', 'joelho'];
+    for (let k = 0; k < nomes.length; k++) {
+      const nome = nomes[k];
+      const valor = pata.angulosManuais[nome];
+      document.getElementById('manual_' + indice + '_' + nome).value = valor;
+      document.getElementById('manual_valor_' + indice + '_' + nome).textContent =
+        valor.toFixed(0) + '°';
+    }
+  }
 }
 
 // Uma linha do painel: nome do motor, o ângulo e a barra de 0° a 180°
@@ -546,9 +699,16 @@ function atualizarPainel(pata) {
   const mensagem = document.getElementById('mensagem_' + indice);
   if (pata.ok) {
     mensagem.className = 'mensagem';
-    mensagem.textContent = 'Dentro do alcance';
-    if (pata.enviado) {
-      mensagem.textContent = 'Dentro do alcance - enviado para a aranha';
+    if (pata.modo === 'angulo') {
+      mensagem.textContent = 'Controle manual dos ângulos';
+      if (pata.enviado) {
+        mensagem.textContent += ' - enviado para a aranha';
+      }
+    } else {
+      mensagem.textContent = 'Dentro do alcance';
+      if (pata.enviado) {
+        mensagem.textContent += ' - enviado para a aranha';
+      }
     }
   } else {
     mensagem.className = 'mensagem erro';
@@ -603,6 +763,74 @@ async function pedirAngulos(pata) {
   } catch (erro) {
     pata.ok = false;
     pata.erro = 'Sem resposta do servidor';
+    pata.enviado = false;
+  }
+
+  atualizarPainel(pata);
+  desenharCena();
+}
+
+// Manda os ângulos manuais direto para o servidor (rota /angulo).
+// O servidor repassa para o Arduino se a caixa "enviar" estiver marcada.
+// O desenho é feito a partir dos próprios ângulos, sem passar pela cinemática inversa.
+async function pedirAngulosManuais(pata) {
+  const enviar = document.getElementById('caixaEnviar').checked;
+  const ang = pata.angulosManuais;
+
+  if (ang === null) {
+    return;
+  }
+
+  if (enviar) {
+    try {
+      const pedido = {
+        pata: pata.numero,
+        coxa: ang.coxa,
+        perna: ang.perna,
+        joelho: ang.joelho,
+      };
+      const resposta = await fetch('/angulo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pedido)
+      });
+      const dados = await resposta.json();
+
+      if (dados.ok) {
+        pata.ok = true;
+        pata.erro = '';
+        pata.angulos = {
+          lado: dados.lado,
+          coxa: dados.coxa,
+          perna: dados.perna,
+          joelho: dados.joelho,
+        };
+        pata.pontos = calcularPontos(pata, pata.angulos);
+        pata.enviado = (dados.enviado === true);
+        if (!pata.enviado) {
+          atualizarStatusDaAranha();
+        }
+      } else {
+        pata.ok = false;
+        pata.erro = dados.erro;
+        pata.enviado = false;
+      }
+    } catch (erro) {
+      pata.ok = false;
+      pata.erro = 'Sem resposta do servidor';
+      pata.enviado = false;
+    }
+  } else {
+    // Sem enviar para a aranha: calcula o desenho localmente.
+    pata.ok = true;
+    pata.erro = '';
+    pata.angulos = {
+      lado: pata.lado,
+      coxa: ang.coxa,
+      perna: ang.perna,
+      joelho: ang.joelho,
+    };
+    pata.pontos = calcularPontos(pata, pata.angulos);
     pata.enviado = false;
   }
 
@@ -718,7 +946,11 @@ caixaEnviar.onchange = function () {
   }
 
   for (let i = 0; i < patas.length; i++) {
-    pedirAngulos(patas[i]);
+    if (patas[i].modo === 'angulo' && patas[i].angulosManuais !== null) {
+      pedirAngulosManuais(patas[i]);
+    } else {
+      pedirAngulos(patas[i]);
+    }
   }
 };
 
@@ -751,6 +983,9 @@ async function iniciar() {
       x: dados.lado * 6,           // alvo inicial: pé no chão, 6 cm para o lado
       y: 0,
       z: 0,
+
+      modo: 'posicao',             // 'posicao' = X/Y/Z, 'angulo' = sliders diretos
+      angulosManuais: null,        // {coxa, perna, joelho} preenchidos ao trocar de modo
 
       ok: false,                   // o servidor aceitou o alvo?
       enviado: false,              // os ângulos foram mandados para a aranha?
