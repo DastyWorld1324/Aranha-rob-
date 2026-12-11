@@ -88,12 +88,19 @@ def calcular_pata(x, y, z, Pata):
     angB = math.degrees(math.acos(cosB))
     angC = math.degrees(math.acos(cosC))
 
+    # Pernas e joelhos: as patas da frente (1 e 2) têm a convenção do servo
+    # invertida em relação às de trás (3 e 4). A coxa não muda.
+    if Pata == 1 or Pata == 2:
+        SinalPernaJoelho = -ValorAjuste
+    else:
+        SinalPernaJoelho = ValorAjuste
+
     # Inclinação da linha até o alvo (vista de lado), mais o ângulo A
     angMotorPerna = math.degrees(math.atan2(altura, R)) + angA
-    angMotorPerna = 90 + ValorAjuste * angMotorPerna
+    angMotorPerna = 90 + SinalPernaJoelho * angMotorPerna
 
-    # Joelho: 180° = braço esticado na pata da direita, e 0° na espelhada
-    if ValorAjuste == 1:
+    # Joelho: esticado em 0° nas patas 1 e 3, e em 180° nas patas 2 e 4
+    if SinalPernaJoelho == 1:
         angMotorJoelho = 180 - angB
     else:
         angMotorJoelho = angB

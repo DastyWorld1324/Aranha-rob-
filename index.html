@@ -292,14 +292,21 @@ function calcularPontos(pata, ang) {
   const grau = Math.PI / 180;
   const lado = ang.lado;          // +1 = pata da direita, -1 = pata espelhada
 
+  // Pernas e joelhos: as patas da frente (1 e 2) têm a convenção do servo
+  // invertida em relação às de trás (3 e 4). A coxa não muda.
+  let sinalPernaJoelho = lado;
+  if (pata.numero === 1 || pata.numero === 2) {
+    sinalPernaJoelho = -lado;
+  }
+
   // Desfaz as contas que o servidor fez para chegar nos ângulos dos servos
   const giroDaBase = (ang.coxa - 90) * lado * grau;
-  const inclinacaoBraco1 = (ang.perna - 90) * lado * grau;
+  const inclinacaoBraco1 = (ang.perna - 90) * sinalPernaJoelho * grau;
 
-  // O servidor usa joelho = 180 - angB na pata da direita (+1) e
-  // joelho = angB na espelhada (-1). Aqui desfazemos para obter o angB.
+  // O servidor usa joelho = 180 - angB quando o sinal é +1,
+  // e joelho = angB quando o sinal é -1.
   let anguloB = ang.joelho;
-  if (lado === 1) {
+  if (sinalPernaJoelho === 1) {
     anguloB = 180 - ang.joelho;
   }
 
