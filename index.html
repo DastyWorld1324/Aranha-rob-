@@ -225,6 +225,16 @@ button:disabled {
     <label><input type="checkbox" id="caixaAngulos" checked> mostrar ângulos no desenho</label>
   </div>
 
+  <!-- Botões de animação de uma pata -->
+  <div class="botoes">
+    <span style="color:#666;">Animar pata:</span>
+    <button id="animar1">1</button>
+    <button id="animar2">2</button>
+    <button id="animar3">3</button>
+    <button id="animar4">4</button>
+    <button id="pararAnimacao">Parar animação</button>
+  </div>
+
   <!-- Controle da aranha de verdade (precisa do Arduino ligado e do PORTA_SERIAL configurado) -->
   <div class="aranha">
     <b>Aranha:</b>
@@ -256,6 +266,13 @@ button:disabled {
 //   6. Conversa com o servidor (e com a aranha)
 //   7. Câmera e botões
 //   8. Início
+//
+// Novidades desta versão:
+//   - Cinemática inversa em JavaScript (calcularAngulosJS), para animar
+//     a 60 fps sem pedir ao servidor a cada frame.
+//   - Animação de UMA pata por vez, com ciclo de 4 poses + retorno no ar.
+//   - Os ângulos calculados pela animação são enviados para a aranha real
+//     via POST /angulo, respeitando o limite de ~20 envios por segundo.
 // ================================================================
 
 
@@ -272,6 +289,39 @@ const ESCALA = 17;        // quantos pixels vale 1 cm no desenho
 
 
 // ---------------------------------------------------------------
+// 1b. CONFIGURAÇÃO DA ANIMAÇÃO DE UMA PATA
+//
+// O ciclo abaixo foi montado a partir da pata 3 (lado +1):
+//   1. frente, no ar       (y =  5.5, z = 4)
+//   2. frente, no chão     (y =  5.5, z = 0)
+//   3. atrás, no chão      (y = -3.0, z = 0)
+//   4. atrás, no ar        (y = -3.0, z = 4)
+//   5. volta à frente      (y =  5.5, z = 4)  <- fecha o ciclo
+//
+// O x é fixo (5.5) e é espelhado pelo lado da pata na hora de animar.
+// ---------------------------------------------------------------
+const ANIMACAO = {
+  poses: [
+    { y:  5.5, z: 4 },
+    { y:  5.5, z: 0 },
+    { y: -3.0, z: 0 },
+    { y: -3.0, z: 4 },
+    { y:  5.5, z: 4 },
+  ],
+  x: 5.5,
+  duracaoDoCiclo: 1.6,
+  suavizar: true,
+};
+
+let animacaoDaPata = null;   // { numero, inicioMs, ativa }
+let idDoFrame = null;        // para cancelar o requestAnimationFrame
+
+// Controle de taxa de envio para a aranha (20 Hz = 50 ms entre envios)
+let ultimoEnvioDaPata = 0;
+const INTERVALO_DE_ENVIO_MS = 50;
+
+
+// ---------------------------------------------------------------
 // 2. VARIÁVEIS QUE GUARDAM O ESTADO
 // ---------------------------------------------------------------
 const canvas = document.getElementById('cena');
@@ -284,13 +334,13 @@ const camera = { giro: 0.6, inclinacao: 0.55, zoom: 1 };
 
 
 // ---------------------------------------------------------------
-// 3. CÁLCULO DAS POSIÇÕES
+// 3. CÁLCULO DAS POSIÇÕES (CINEMÁTICA DIRETA)
 // Pega os ÂNGULOS DOS SERVOS e descobre onde ficam o ombro, o
 // cotovelo e o pé. É o caminho inverso do que o servidor faz.
 // ---------------------------------------------------------------
 function calcularPontos(pata, ang) {
   const grau = Math.PI / 180;
-  const lado = ang.lado;          // +1 = pata da direita, -1 = pata espelhada
+  const lado = ang.lado;
 
   // Pernas e joelhos: as patas da frente (1 e 2) têm a convenção do servo
   // invertida em relação às de trás (3 e 4). A coxa não muda.
@@ -336,24 +386,116 @@ function calcularPontos(pata, ang) {
 
 
 // ---------------------------------------------------------------
+// 3b. CINEMÁTICA INVERSA EM JAVASCRIPT
+// Tradução fiel de calculo_patas.calcular_pata() do Python.
+// Serve para animar a 60 fps sem chamar o servidor a cada frame.
+// Se o Python mudar, esta função precisa mudar junto.
+// ---------------------------------------------------------------
+function ladoDaPataJS(numero) {
+  if (numero === 1) return -1;
+  if (numero === 2) return 1;
+  if (numero === 3) return 1;
+  if (numero === 4) return -1;
+  return 0;
+}
+
+function calcularAngulosJS(x, y, z, numeroPata) {
+  const lado = ladoDaPataJS(numeroPata);
+  if (lado === 0) return { ok: false, erro: 'Pata inválida' };
+  if (z < 0) return { ok: false, erro: 'Z não pode ser negativo' };
+
+  const braco1 = medidas.braco1;
+  const braco2 = medidas.braco2;
+  const baseAltura = medidas.baseAltura;
+
+  const R = Math.sqrt(x * x + y * y);
+  const altura = z - baseAltura;
+  const hipotenusa = Math.sqrt(R * R + altura * altura);
+
+  if (hipotenusa > braco1 + braco2 || hipotenusa < braco2 - braco1) {
+    return { ok: false, erro: 'O alvo está fora do alcance do braço' };
+  }
+
+  const xLocal = x * lado;
+  const angMotorCoxa = 90 + lado * (Math.atan2(y, xLocal) * 180 / Math.PI);
+
+  const limitar = c => Math.max(-1, Math.min(1, c));
+  const cosA = limitar((braco1*braco1 + hipotenusa*hipotenusa - braco2*braco2) / (2*braco1*hipotenusa));
+  const cosB = limitar((braco1*braco1 + braco2*braco2 - hipotenusa*hipotenusa) / (2*braco1*braco2));
+
+  const angA = Math.acos(cosA) * 180 / Math.PI;
+  const angB = Math.acos(cosB) * 180 / Math.PI;
+
+  const sinal = (numeroPata === 1 || numeroPata === 2) ? -lado : lado;
+
+  let angMotorPerna = (Math.atan2(altura, R) * 180 / Math.PI) + angA;
+  angMotorPerna = 90 + sinal * angMotorPerna;
+
+  const angMotorJoelho = (sinal === 1) ? (180 - angB) : angB;
+
+  if (angMotorPerna < 0 || angMotorPerna > 180) {
+    return { ok: false, erro: 'Alvo fora de alcance para o motor da perna' };
+  }
+  if (angMotorJoelho < 0 || angMotorJoelho > 180) {
+    return { ok: false, erro: 'Alvo fora de alcance para o motor do joelho' };
+  }
+  if (angMotorCoxa < 0 || angMotorCoxa > 180) {
+    return { ok: false, erro: 'Alvo fora de alcance para o motor da coxa' };
+  }
+
+  return {
+    ok: true,
+    lado: lado,
+    coxa: angMotorCoxa,
+    perna: angMotorPerna,
+    joelho: angMotorJoelho,
+  };
+}
+
+
+// ---------------------------------------------------------------
+// 3c. AMOSTRAGEM DO CICLO DE ANIMAÇÃO
+// Recebe uma fase de 0 a 1 e devolve { y, z } interpolados.
+// Usa smoothstep nos trechos em que o pé está no ar, para o
+// movimento parecer mais natural. No chão, a interpolação é linear
+// (o pé não "escorrega" no ar).
+// ---------------------------------------------------------------
+function amostrarCiclo(fase) {
+  const poses = ANIMACAO.poses;
+  const n = poses.length;
+
+  const pos = fase * n;
+  const i = Math.floor(pos) % n;
+  const j = (i + 1) % n;
+  let t = pos - Math.floor(pos);
+
+  const noAr = poses[i].z > 0 || poses[j].z > 0;
+  if (ANIMACAO.suavizar && noAr) {
+    t = t * t * (3 - 2 * t);
+  }
+
+  return {
+    y: poses[i].y + (poses[j].y - poses[i].y) * t,
+    z: poses[i].z + (poses[j].z - poses[i].z) * t,
+  };
+}
+
+
+// ---------------------------------------------------------------
 // 4. DESENHO EM 3D
 // ---------------------------------------------------------------
 
 // Transforma um ponto 3D [x, y, z] em um ponto da tela [x, y]
 function projetar(ponto) {
-  // 1) centraliza a cena
   const x = ponto[0];
   const y = ponto[1];
   const z = ponto[2] - 3;
 
-  // 2) gira a cena em volta do eixo vertical
   const x1 = x * Math.cos(camera.giro) - y * Math.sin(camera.giro);
   const y1 = x * Math.sin(camera.giro) + y * Math.cos(camera.giro);
 
-  // 3) inclina a câmera (olhar de cima ou de lado)
   const altura = y1 * Math.sin(camera.inclinacao) + z * Math.cos(camera.inclinacao);
 
-  // 4) transforma em pixels
   const telaX = LARGURA / 2 + ESCALA * camera.zoom * x1;
   const telaY = ALTURA * 0.55 - ESCALA * camera.zoom * altura;
   return [telaX, telaY];
@@ -385,7 +527,6 @@ function desenharCirculo(ponto, raio, cor, preenchido) {
   }
 }
 
-// Escreve um texto numa posição da TELA (em pixels)
 function escreverTexto(texto, telaX, telaY, cor, negrito) {
   contexto.font = (negrito ? 'bold ' : '') + '13px sans-serif';
   contexto.fillStyle = cor;
@@ -394,7 +535,6 @@ function escreverTexto(texto, telaX, telaY, cor, negrito) {
 }
 
 function desenharChao() {
-  // Uma grade de 5 em 5 cm
   for (let v = -20; v <= 20; v += 5) {
     desenharLinha([v, -20, 0], [v, 20, 0], '#e3e1da', 1);
     desenharLinha([-20, v, 0], [20, v, 0], '#e3e1da', 1);
@@ -437,8 +577,6 @@ function desenharCorpo() {
 }
 
 function desenharPata(pata) {
-  // O alvo (círculo vazio), na posição pedida.
-  // No modo ângulo não existe um "alvo" no espaço: usamos o próprio pé.
   let alvo;
   if (pata.modo === 'angulo' && pata.pontos !== null) {
     alvo = pata.pontos.pe;
@@ -452,23 +590,19 @@ function desenharPata(pata) {
   }
   desenharCirculo(alvo, 9, corDoAlvo, false);
 
-  // Se ainda não chegou nenhuma resposta do servidor, não tem pata para desenhar
   if (pata.pontos === null) {
     return;
   }
   const p = pata.pontos;
 
-  // A pata: poste, braço 1 e braço 2
   desenharLinha(p.chao, p.ombro, '#777777', 3);
   desenharLinha(p.ombro, p.cotovelo, pata.cor, 7);
   desenharLinha(p.cotovelo, p.pe, pata.cor, 7);
 
-  // As juntas: ombro, cotovelo e pé
   desenharCirculo(p.ombro, 4, COR_DO_TEXTO, true);
   desenharCirculo(p.cotovelo, 4, COR_DO_TEXTO, true);
   desenharCirculo(p.pe, 5, pata.cor, true);
 
-  // Os textos, embaixo do pé
   const linhasDeTexto = ['Pata ' + pata.numero];
   if (!pata.ok) {
     linhasDeTexto.push('fora de alcance');
@@ -491,12 +625,11 @@ function desenharPata(pata) {
   }
 }
 
-// Desenha a cena inteira. Chame essa função sempre que algo mudar.
 function desenharCena() {
   contexto.clearRect(0, 0, LARGURA, ALTURA);
 
   if (medidas === null) {
-    return;       // ainda não chegaram as medidas do servidor
+    return;
   }
 
   desenharChao();
@@ -513,7 +646,6 @@ function desenharCena() {
 // 5. PAINÉIS DE CADA PATA
 // ---------------------------------------------------------------
 
-// Uma linha com letra, barra deslizante e valor (para X, Y ou Z)
 function criarControle(indice, eixo, minimo, valorInicial) {
   return '<label class="linha">' +
     '<span>' + eixo.toUpperCase() + '</span>' +
@@ -523,8 +655,6 @@ function criarControle(indice, eixo, minimo, valorInicial) {
     '</label>';
 }
 
-// Uma linha com nome do motor, barra deslizante de 0 a 180 e valor
-// (para o controle manual dos ângulos dos servos)
 function criarControleAngulo(indice, motor, valorInicial) {
   const minimo = medidas.anguloMinimo;
   const maximo = medidas.anguloMaximo;
@@ -586,8 +716,6 @@ function criarPaineis() {
   }
 }
 
-// Quando você mexe na barra de X/Y/Z: guarda o valor, pede os ângulos novos
-// e redesenha. Se estava no modo ângulo, volta para o modo posição.
 function ligarControle(indice, eixo) {
   const barra = document.getElementById('controle_' + indice + '_' + eixo);
   barra.addEventListener('input', function () {
@@ -604,8 +732,6 @@ function ligarControle(indice, eixo) {
   });
 }
 
-// Quando você mexe no slider manual: guarda o valor, manda para o servidor
-// e redesenha o boneco a partir dos próprios ângulos (sem cinemática inversa).
 function ligarControleAngulo(indice, motor) {
   const barra = document.getElementById('manual_' + indice + '_' + motor);
   barra.addEventListener('input', function () {
@@ -628,9 +754,6 @@ function ligarControleAngulo(indice, motor) {
   });
 }
 
-// Alterna entre modo posição (X/Y/Z) e modo ângulo direto.
-// Ao entrar no modo ângulo, os sliders são sincronizados com a pose atual,
-// para o servo não dar um salto ao mexer no primeiro slider.
 function trocarModo(pata, novoModo) {
   const indice = patas.indexOf(pata);
   pata.modo = novoModo;
@@ -651,7 +774,6 @@ function trocarModo(pata, novoModo) {
     blocoPosicao.style.display = 'none';
     blocoManual.classList.add('visivel');
 
-    // Se já temos ângulos calculados pela cinemática, usa eles como ponto de partida
     if (pata.angulosManuais === null && pata.angulos !== null) {
       pata.angulosManuais = {
         coxa: pata.angulos.coxa,
@@ -674,7 +796,6 @@ function trocarModo(pata, novoModo) {
   }
 }
 
-// Uma linha do painel: nome do motor, o ângulo e a barra de 0° a 180°
 function linhaDeAngulo(nome, valor, cor) {
   let texto = '-';
   let largura = 0;
@@ -686,7 +807,6 @@ function linhaDeAngulo(nome, valor, cor) {
     '<div class="trilho"><div style="width:' + largura + '%; background:' + cor + '"></div></div></div>';
 }
 
-// Atualiza os números e a mensagem do painel de uma pata
 function atualizarPainel(pata) {
   const indice = patas.indexOf(pata);
   let coxa = null;
@@ -717,6 +837,13 @@ function atualizarPainel(pata) {
         mensagem.textContent += ' - enviado para a aranha';
       }
     }
+
+    // Aviso extra enquanto a animação estiver rodando nesta pata
+    if (animacaoDaPata !== null && animacaoDaPata.numero === pata.numero) {
+      mensagem.textContent = pata.enviado
+        ? 'Animação rodando - enviando para a aranha'
+        : 'Animação rodando (modo simulação)';
+    }
   } else {
     mensagem.className = 'mensagem erro';
     mensagem.textContent = pata.erro;
@@ -728,12 +855,180 @@ function atualizarPainel(pata) {
 
 
 // ---------------------------------------------------------------
+// 5b. ANIMAÇÃO DE UMA PATA
+// ---------------------------------------------------------------
+
+function acharPata(numero) {
+  for (let i = 0; i < patas.length; i++) {
+    if (patas[i].numero === numero) return patas[i];
+  }
+  return null;
+}
+
+// Atualiza os sliders de X/Y/Z sem chamar pedirAngulos (evita loop)
+function atualizarSlidersSemPedir(pata, x, y, z) {
+  const indice = patas.indexOf(pata);
+  const campos = { x: x, y: y, z: z };
+  for (const eixo of ['x', 'y', 'z']) {
+    const barra = document.getElementById('controle_' + indice + '_' + eixo);
+    const saida = document.getElementById('valor_' + indice + '_' + eixo);
+    if (barra) barra.value = campos[eixo];
+    if (saida) saida.textContent = campos[eixo].toFixed(1);
+    pata[eixo] = campos[eixo];
+  }
+}
+
+// Habilita/desabilita os controles de uma pata enquanto ela anima
+function desabilitarControlesDaPata(numero, desabilitar) {
+  const pata = acharPata(numero);
+  if (pata === null) return;
+  const indice = patas.indexOf(pata);
+
+  const ids = [
+    'controle_' + indice + '_x',
+    'controle_' + indice + '_y',
+    'controle_' + indice + '_z',
+    'manual_' + indice + '_coxa',
+    'manual_' + indice + '_perna',
+    'manual_' + indice + '_joelho',
+    'modo_posicao_' + indice,
+    'modo_angulo_' + indice,
+  ];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = desabilitar;
+  }
+}
+
+// Envia os ângulos calculados para a aranha, respeitando a taxa
+// máxima de 20 envios por segundo. Chamado a cada frame da
+// animação; só envia quando já passou tempo suficiente.
+function enviarAngulosParaAranha(pata, ang, agora) {
+  if (!document.getElementById('caixaEnviar').checked) {
+    return;   // modo simulação: não mexe na aranha
+  }
+  if (!ang.ok) {
+    return;   // ângulos inválidos: não manda lixo para o Arduino
+  }
+
+  if (agora - ultimoEnvioDaPata < INTERVALO_DE_ENVIO_MS) {
+    return;   // ainda não é hora do próximo envio
+  }
+  ultimoEnvioDaPata = agora;
+
+  // Manda em background; não espera resposta para não travar a animação
+  fetch('/angulo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pata: pata.numero,
+      coxa: ang.coxa,
+      perna: ang.perna,
+      joelho: ang.joelho,
+    }),
+  }).then(function (resposta) {
+    return resposta.json();
+  }).then(function (dados) {
+    // Se o servidor respondeu mas não conseguiu enviar para a aranha,
+    // a conexão deve ter caído — atualiza o status na tela.
+    if (dados.ok && dados.enviado === false) {
+      atualizarStatusDaAranha();
+    }
+  }).catch(function () {
+    // Falha de rede: ignora. O próximo frame tenta de novo.
+  });
+}
+
+function iniciarAnimacaoDaPata(numero) {
+  const pata = acharPata(numero);
+  if (pata === null) return;
+
+  pararAnimacaoDaPata();
+
+  ultimoEnvioDaPata = 0;   // libera o primeiro envio já no primeiro frame
+
+  animacaoDaPata = {
+    numero: numero,
+    inicioMs: performance.now(),
+    ativa: true,
+  };
+
+  desabilitarControlesDaPata(numero, true);
+  idDoFrame = requestAnimationFrame(passoDaAnimacaoDaPata);
+}
+
+function passoDaAnimacaoDaPata(agora) {
+  if (!animacaoDaPata || !animacaoDaPata.ativa) return;
+
+  const pata = acharPata(animacaoDaPata.numero);
+  if (pata === null) { pararAnimacaoDaPata(); return; }
+
+  const decorrido = (agora - animacaoDaPata.inicioMs) / 1000;
+  const fase = (decorrido / ANIMACAO.duracaoDoCiclo) % 1;
+
+  const amostra = amostrarCiclo(fase);
+  const x = ANIMACAO.x * pata.lado;
+
+  const ang = calcularAngulosJS(x, amostra.y, amostra.z, pata.numero);
+
+  if (ang.ok) {
+    pata.ok = true;
+    pata.erro = '';
+    pata.angulos = ang;
+    pata.pontos = calcularPontos(pata, ang);
+    atualizarSlidersSemPedir(pata, x, amostra.y, amostra.z);
+
+    // Manda para a aranha (respeitando 20 Hz e a caixa "enviar")
+    enviarAngulosParaAranha(pata, ang, agora);
+    pata.enviado = document.getElementById('caixaEnviar').checked;
+  } else {
+    pata.ok = false;
+    pata.erro = ang.erro;
+    pata.enviado = false;
+  }
+
+  atualizarPainel(pata);
+  desenharCena();
+
+  idDoFrame = requestAnimationFrame(passoDaAnimacaoDaPata);
+}
+
+function pararAnimacaoDaPata() {
+  if (idDoFrame !== null) {
+    cancelAnimationFrame(idDoFrame);
+    idDoFrame = null;
+  }
+  if (animacaoDaPata !== null) {
+    const pata = acharPata(animacaoDaPata.numero);
+
+    // Manda a pose final exata, sem esperar o próximo ciclo.
+    // Sem isso, o servo para na pose do último pacote enviado
+    // (que pode ser até 50 ms antes da pose exibida na tela).
+    if (pata !== null && pata.ok && pata.angulos !== null) {
+      if (document.getElementById('caixaEnviar').checked) {
+        fetch('/angulo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pata: pata.numero,
+            coxa: pata.angulos.coxa,
+            perna: pata.angulos.perna,
+            joelho: pata.angulos.joelho,
+          }),
+        }).catch(function () {});
+      }
+    }
+
+    desabilitarControlesDaPata(animacaoDaPata.numero, false);
+    animacaoDaPata = null;
+  }
+}
+
+
+// ---------------------------------------------------------------
 // 6. CONVERSA COM O SERVIDOR (E COM A ARANHA)
 // ---------------------------------------------------------------
 
-// Pede ao servidor os ângulos de uma pata, guarda a resposta e redesenha.
-// Se a caixa "enviar para a aranha" estiver marcada, o servidor também
-// manda os ângulos para o Arduino (a aranha de verdade se mexe).
 async function pedirAngulos(pata) {
   const enviar = document.getElementById('caixaEnviar').checked;
 
@@ -758,7 +1053,6 @@ async function pedirAngulos(pata) {
       pata.pontos = calcularPontos(pata, dados);
       pata.enviado = (dados.enviado === true);
 
-      // Pediu para enviar, mas não chegou na aranha: a conexão deve ter caído
       if (enviar && !pata.enviado) {
         atualizarStatusDaAranha();
       }
@@ -777,9 +1071,6 @@ async function pedirAngulos(pata) {
   desenharCena();
 }
 
-// Manda os ângulos manuais direto para o servidor (rota /angulo).
-// O servidor repassa para o Arduino se a caixa "enviar" estiver marcada.
-// O desenho é feito a partir dos próprios ângulos, sem passar pela cinemática inversa.
 async function pedirAngulosManuais(pata) {
   const enviar = document.getElementById('caixaEnviar').checked;
   const ang = pata.angulosManuais;
@@ -828,7 +1119,6 @@ async function pedirAngulosManuais(pata) {
       pata.enviado = false;
     }
   } else {
-    // Sem enviar para a aranha: calcula o desenho localmente.
     pata.ok = true;
     pata.erro = '';
     pata.angulos = {
@@ -845,7 +1135,6 @@ async function pedirAngulosManuais(pata) {
   desenharCena();
 }
 
-// Pergunta ao servidor se a aranha está conectada e liga ou desliga os controles dela
 async function atualizarStatusDaAranha() {
   const texto = document.getElementById('statusAranha');
   const caixa = document.getElementById('caixaEnviar');
@@ -893,7 +1182,6 @@ canvas.addEventListener('pointermove', function (evento) {
   camera.giro = camera.giro + (evento.clientX - ultimoX) * 0.01;
   camera.inclinacao = camera.inclinacao + (evento.clientY - ultimoY) * 0.01;
 
-  // Não deixa a câmera passar do máximo (de cima) nem do mínimo (de lado)
   if (camera.inclinacao > 1.5) {
     camera.inclinacao = 1.5;
   }
@@ -914,7 +1202,6 @@ canvas.addEventListener('pointerleave', function () {
   arrastando = false;
 });
 
-// Roda do mouse: zoom
 canvas.addEventListener('wheel', function (evento) {
   evento.preventDefault();
   if (evento.deltaY < 0) {
@@ -938,11 +1225,17 @@ document.getElementById('botaoVistaFrente').onclick = function () { mudarVista(0
 document.getElementById('botaoVistaLado').onclick = function () { mudarVista(Math.PI / 2, 0); };
 document.getElementById('caixaAngulos').onchange = desenharCena;
 
-// Marcar "enviar para a aranha": pede confirmação e manda a pose atual das 4 patas
+// Botões de animação de uma pata
+document.getElementById('animar1').onclick = function () { iniciarAnimacaoDaPata(1); };
+document.getElementById('animar2').onclick = function () { iniciarAnimacaoDaPata(2); };
+document.getElementById('animar3').onclick = function () { iniciarAnimacaoDaPata(3); };
+document.getElementById('animar4').onclick = function () { iniciarAnimacaoDaPata(4); };
+document.getElementById('pararAnimacao').onclick = pararAnimacaoDaPata;
+
 const caixaEnviar = document.getElementById('caixaEnviar');
 caixaEnviar.onchange = function () {
   if (!caixaEnviar.checked) {
-    return;                       // desmarcou: a aranha só fica parada onde está
+    return;
   }
 
   const confirmou = confirm('Os servos vão se mexer para a posição mostrada na tela.\n' +
@@ -961,7 +1254,6 @@ caixaEnviar.onchange = function () {
   }
 };
 
-// Botão "Centralizar": leva todos os servos para 90° (útil para montar e calibrar)
 document.getElementById('botaoCentralizar').onclick = async function () {
   await fetch('/centralizar', { method: 'POST' });
   document.getElementById('statusAranha').textContent =
@@ -971,11 +1263,18 @@ document.getElementById('botaoCentralizar').onclick = async function () {
 
 // ---------------------------------------------------------------
 // 8. INÍCIO
-// Pergunta as medidas ao servidor, cria as patas e pede os primeiros ângulos
 // ---------------------------------------------------------------
 async function iniciar() {
-  const resposta = await fetch('/config');
-  medidas = await resposta.json();
+  try {
+    const resposta = await fetch('/config');
+    medidas = await resposta.json();
+  } catch (erro) {
+    document.body.innerHTML =
+      '<p style="color:#c0392b; font-family:sans-serif;">' +
+      'Não consegui falar com o servidor. Ele está rodando em http://localhost:8000?' +
+      '</p>';
+    return;
+  }
 
   for (let i = 0; i < medidas.patas.length; i++) {
     const dados = medidas.patas[i];
@@ -983,22 +1282,22 @@ async function iniciar() {
     patas.push({
       numero: dados.numero,
       lado: dados.lado,
-      coxaX: dados.coxaX,          // onde a coxa fica no corpo
+      coxaX: dados.coxaX,
       coxaY: dados.coxaY,
       cor: COR_DAS_PATAS[i % COR_DAS_PATAS.length],
 
-      x: dados.lado * 6,           // alvo inicial: pé no chão, 6 cm para o lado
+      x: dados.lado * 6,
       y: 0,
       z: 0,
 
-      modo: 'posicao',             // 'posicao' = X/Y/Z, 'angulo' = sliders diretos
-      angulosManuais: null,        // {coxa, perna, joelho} preenchidos ao trocar de modo
+      modo: 'posicao',
+      angulosManuais: null,
 
-      ok: false,                   // o servidor aceitou o alvo?
-      enviado: false,              // os ângulos foram mandados para a aranha?
+      ok: false,
+      enviado: false,
       erro: '',
-      angulos: null,               // ângulos que o servidor devolveu
-      pontos: null                 // posições calculadas a partir dos ângulos
+      angulos: null,
+      pontos: null
     });
   }
 
